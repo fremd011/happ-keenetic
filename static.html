@@ -1,191 +1,496 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>happ-keenetic v2.4</title>
+<title>happ-keenetic v2.5</title>
 <style>
-body{font-family:system-ui,-apple-system,sans-serif;background:#0f0f0f;color:#eee;max-width:900px;margin:0 auto;padding:20px}
-h1{color:#4CAF50;font-size:1.5rem}
-.card{background:#1a1a1a;border-radius:8px;padding:15px;margin:10px 0}
-input,select,button{width:100%;padding:10px;margin:5px 0;border-radius:6px;border:none;box-sizing:border-box}
-input,select{background:#2a2a2a;color:#eee}
-button{background:#4CAF50;color:#fff;cursor:pointer}
-button:hover{background:#45a049}
-.server{display:flex;justify-content:space-between;align-items:center;padding:10px;background:#222;margin:5px 0;border-radius:6px;cursor:pointer}
-.server:hover{background:#333}
-.server.active{border-left:4px solid #4CAF50}
-.meta{font-size:0.85rem;color:#888;margin-top:10px}
-.ping{float:right;color:#4CAF50;font-size:0.85rem}
-.awg-link{font-size:0.8rem;color:#888;word-break:break-all;margin-top:4px}
-.warn{color:#f44336;font-size:0.85rem;margin:4px 0}
-.ok{color:#4CAF50;font-size:0.85rem;margin:4px 0}
-.row{display:flex;gap:8px;align-items:center}
-.row input[type="checkbox"]{width:auto}
-.row input[type="number"]{width:80px}
+  :root {
+    --bg: #0f1115;
+    --card: #181b21;
+    --text: #e0e0e0;
+    --muted: #888;
+    --accent: #4fc3f7;
+    --accent2: #81c784;
+    --danger: #e57373;
+    --warn: #ffb74d;
+    --border: #2a2e36;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding-bottom: 2rem;
+  }
+  header {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 1rem;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  header h1 { font-size: 1.2rem; display: flex; align-items: center; gap: 0.5rem; }
+  header .badge {
+    font-size: 0.65rem;
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #000;
+    font-weight: 700;
+  }
+  .container { max-width: 720px; margin: 0 auto; padding: 1rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1rem;
+    margin-bottom: 1rem;
+  }
+  .card h2 { font-size: 0.95rem; margin-bottom: 0.75rem; color: var(--accent); }
+  .row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; }
+  .row > * { flex: 1 1 140px; }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.25rem; }
+  input, select, button, textarea {
+    width: 100%;
+    padding: 0.55rem 0.7rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: #0f1115;
+    color: var(--text);
+    font-size: 0.9rem;
+    outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  button {
+    cursor: pointer;
+    background: var(--accent);
+    color: #000;
+    font-weight: 600;
+    border: none;
+    transition: opacity 0.2s;
+  }
+  button:hover { opacity: 0.85; }
+  button.secondary { background: var(--border); color: var(--text); }
+  button.danger { background: var(--danger); color: #fff; }
+  button.small { padding: 0.35rem 0.6rem; font-size: 0.8rem; width: auto; }
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+    margin-bottom: 0.5rem;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+  .dot.off { background: var(--danger); }
+  .server-list { max-height: 320px; overflow-y: auto; }
+  .srv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.6rem 0.5rem;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .srv:hover { background: rgba(255,255,255,0.03); }
+  .srv.active { background: rgba(79,195,247,0.08); border-left: 3px solid var(--accent); }
+  .srv-name { font-size: 0.85rem; font-weight: 500; }
+  .srv-meta { font-size: 0.75rem; color: var(--muted); }
+  .srv-actions { display: flex; gap: 0.4rem; }
+  .tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border); }
+  .tab {
+    padding: 0.5rem 0.8rem;
+    font-size: 0.85rem;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+  }
+  .tab.active { color: var(--accent); border-color: var(--accent); }
+  .hidden { display: none !important; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  @media (max-width: 480px) {
+    .grid-2 { grid-template-columns: 1fr; }
+    .row > * { flex: 1 1 100%; }
+  }
+  .log-box {
+    background: #0a0c0f;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.6rem;
+    font-family: monospace;
+    font-size: 0.78rem;
+    color: #aaa;
+    max-height: 200px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+  }
+  .toggle { display: flex; align-items: center; gap: 0.5rem; }
+  .toggle input { width: auto; }
 </style>
 </head>
 <body>
-<h1>happ-keenetic v2.4</h1>
+<header>
+  <h1>happ-keenetic <span class="badge">v2.5</span></h1>
+</header>
 
-<div class="card">
-<h3>Настройки</h3>
-<div id="port-warn"></div>
-<select id="engine"><option value="xray">xray-core</option><option value="sing-box">sing-box</option></select>
-<select id="routing_mode"><option value="none">SOCKS/HTTP only</option><option value="redirect">Transparent Redirect</option></select>
-<div class="row">
-  <input type="checkbox" id="failover_enabled"> <label for="failover_enabled">Auto-failover</label>
-  <input type="number" id="failover_interval" min="10" max="300" value="30"> <span style="font-size:0.85rem;color:#888">сек</span>
-</div>
-<button onclick="saveSettings()">Сохранить</button>
-</div>
+<div class="container">
+  <div class="tabs">
+    <div class="tab active" onclick="showTab('status')">Статус</div>
+    <div class="tab" onclick="showTab('servers')">Серверы</div>
+    <div class="tab" onclick="showTab('subs')">Подписки</div>
+    <div class="tab" onclick="showTab('settings')">Настройки</div>
+  </div>
 
-<div class="card">
-<h3>Подписки</h3>
-<input id="sub_url" placeholder="URL подписки">
-<input id="sub_fallback" placeholder="Fallback URL (опционально)">
-<button onclick="addSub()">Добавить</button>
-<div id="subs"></div>
-<button onclick="sync()">&#x1F504; Синхронизировать</button>
-</div>
+  <!-- STATUS -->
+  <div id="tab-status" class="tab-content">
+    <div class="card">
+      <div class="status-line">
+        <div class="dot" id="status-dot"></div>
+        <span id="status-text">Загрузка...</span>
+      </div>
+      <div class="status-line" id="active-server-line" style="display:none">
+        <span>🌐</span>
+        <span id="active-server">—</span>
+      </div>
+      <div class="status-line" id="failover-line" style="display:none">
+        <span>🔄</span>
+        <span id="failover-info">—</span>
+      </div>
+      <div class="row" style="margin-top:0.75rem">
+        <button onclick="sync()">🔄 Синхронизировать</button>
+        <button class="secondary" onclick="disconnect()" id="btn-disconnect">Отключить</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Порты</h2>
+      <div class="grid-2" id="ports-grid">
+        <div><label>SOCKS5</label><div id="port-socks">—</div></div>
+        <div><label>HTTP</label><div id="port-http">—</div></div>
+        <div><label>Redirect</label><div id="port-redir">—</div></div>
+        <div><label>TProxy</label><div id="port-tproxy">—</div></div>
+      </div>
+    </div>
+  </div>
 
-<div class="card">
-<h3>Серверы <span id="meta" class="meta"></span></h3>
-<div id="servers"></div>
-</div>
+  <!-- SERVERS -->
+  <div id="tab-servers" class="tab-content hidden">
+    <div class="card">
+      <h2>Серверы</h2>
+      <div class="server-list" id="server-list"></div>
+    </div>
+  </div>
 
-<div class="card">
-<h3>AWG-Manager ссылки</h3>
-<div id="awg-links" class="meta">Синхронизируйте подписку для генерации ссылок</div>
-</div>
+  <!-- SUBS -->
+  <div id="tab-subs" class="tab-content hidden">
+    <div class="card">
+      <h2>Добавить подписку</h2>
+      <div class="row">
+        <input type="text" id="sub-url" placeholder="URL подписки">
+        <input type="text" id="sub-title" placeholder="Название (опц.)">
+      </div>
+      <div class="row" style="margin-top:0.5rem">
+        <input type="text" id="sub-fallback" placeholder="Fallback URL (опц.)">
+        <button onclick="addSub()">➕ Добавить</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Список подписок</h2>
+      <div id="sub-list"></div>
+    </div>
+  </div>
 
-<div class="card">
-<h3>Статус</h3>
-<div id="status">Загрузка...</div>
-<div id="failover-status" class="meta" style="margin-top:6px"></div>
-<button onclick="disconnect()" style="background:#f44336">Отключить</button>
+  <!-- SETTINGS -->
+  <div id="tab-settings" class="tab-content hidden">
+    <div class="card">
+      <h2>Общие</h2>
+      <div class="grid-2">
+        <div>
+          <label>Ядро</label>
+          <select id="set-engine"><option value="xray">xray</option><option value="sing-box">sing-box</option></select>
+        </div>
+        <div>
+          <label>Режим маршрутизации</label>
+          <select id="set-routing"><option value="none">none</option><option value="redirect">redirect</option></select>
+        </div>
+        <div>
+          <label>SOCKS порт</label>
+          <input type="number" id="set-socks" value="10808">
+        </div>
+        <div>
+          <label>HTTP порт</label>
+          <input type="number" id="set-http" value="10809">
+        </div>
+        <div>
+          <label>Redirect порт</label>
+          <input type="number" id="set-redir" value="12345">
+        </div>
+        <div>
+          <label>Web UI порт</label>
+          <input type="text" id="set-listen" value=":3333">
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Failover & DNS</h2>
+      <div class="toggle">
+        <input type="checkbox" id="set-failover">
+        <label for="set-failover">Авто-переключение серверов (failover)</label>
+      </div>
+      <div style="margin-top:0.5rem">
+        <label>Интервал проверки (сек)</label>
+        <input type="number" id="set-failover-int" value="30">
+      </div>
+      <div class="toggle" style="margin-top:0.75rem">
+        <input type="checkbox" id="set-dns">
+        <label for="set-dns">DNS через туннель (DoH/DoT)</label>
+      </div>
+      <div style="margin-top:0.5rem">
+        <label>Прямые домены (через запятую)</label>
+        <textarea id="set-domains" rows="2" placeholder="yandex.ru, vk.com, sberbank.ru"></textarea>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Безопасность & TProxy</h2>
+      <div class="grid-2">
+        <div><label>Логин Web UI</label><input type="text" id="set-user" placeholder="(пусто = без auth)"></div>
+        <div><label>Пароль Web UI</label><input type="password" id="set-pass" placeholder=""></div>
+      </div>
+      <div class="toggle" style="margin-top:0.75rem">
+        <input type="checkbox" id="set-tproxy">
+        <label for="set-tproxy">Использовать TProxy (UDP + TCP)</label>
+      </div>
+      <div style="margin-top:0.5rem; font-size:0.8rem; color:var(--muted)" id="tproxy-hint"></div>
+    </div>
+
+    <div class="card">
+      <h2>Cron</h2>
+      <div class="toggle">
+        <input type="checkbox" id="set-cron">
+        <label for="set-cron">Авто-обновление подписок каждые 5 мин</label>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:1rem">
+      <button onclick="saveSettings()">💾 Сохранить настройки</button>
+    </div>
+  </div>
 </div>
 
 <script>
-let current = {};
+let data = {};
 
-async function api(path, opts){ return fetch(path, opts).then(r=>r.json()) }
+async function api(path, opts) {
+  try {
+    const r = await fetch(path, opts);
+    if (r.status === 401) {
+      const u = prompt('Логин:');
+      const p = prompt('Пароль:');
+      if (!u && !p) return null;
+      opts = opts || {};
+      opts.headers = opts.headers || {};
+      opts.headers['Authorization'] = 'Basic ' + btoa(unescape(encodeURIComponent(u + ':' + p)));
+      const r2 = await fetch(path, opts);
+      if (!r2.ok) throw new Error(r2.statusText);
+      return r2.json ? r2.json() : r2.text();
+    }
+    if (!r.ok) throw new Error(r.statusText);
+    return r.json ? r.json() : r.text();
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+}
 
-async function load(){
-  const d = await api('/api/status');
-  current = d;
-  document.getElementById('engine').value = d.settings.engine;
-  document.getElementById('routing_mode').value = d.settings.routing_mode;
-  document.getElementById('failover_enabled').checked = d.settings.failover_enabled;
-  document.getElementById('failover_interval').value = d.settings.failover_interval || 30;
-  renderPortWarn(d.port_status);
-  renderSubs(d.state.subscriptions);
-  renderServers(d.sub_meta.servers || {});
-  renderMeta(d.sub_meta);
-  renderStatus(d.state);
-  renderFailover(d.failover);
-  renderAWGLinks(d.state.subscriptions, d.sub_meta.servers || {});
+async function load() {
+  data = await api('/api/status') || {};
+  renderStatus();
+  renderServers();
+  renderSubs();
+  renderSettings();
 }
-function renderPortWarn(ps){
-  let html = '';
-  if(ps && !ps.socks) html += '<div class="warn">&#x26A0; SOCKS порт '+current.settings.socks_port+' занят другим процессом</div>';
-  if(ps && !ps.http) html += '<div class="warn">&#x26A0; HTTP порт '+current.settings.http_port+' занят другим процессом</div>';
-  if(ps && !ps.redir) html += '<div class="warn">&#x26A0; Redirect порт '+current.settings.redir_port+' занят другим процессом</div>';
-  if(ps && ps.socks && ps.http && (current.settings.routing_mode=='none' || ps.redir)){
-    html += '<div class="ok">&#x2705; Все порты свободны</div>';
-  }
-  document.getElementById('port-warn').innerHTML = html;
+
+function showTab(id) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(t => t.classList.add('hidden'));
+  event.target.classList.add('active');
+  document.getElementById('tab-' + id).classList.remove('hidden');
 }
-function renderSubs(subs){
-  document.getElementById('subs').innerHTML = subs.map(s=>
-    '<div class="server"><span>'+(s.title||s.id)+'</span><button onclick="removeSub(''+s.id+'')">Удалить</button></div>'
-  ).join('');
-}
-function renderServers(groups){
-  let html = '';
-  for(const [sid, list] of Object.entries(groups)){
-    html += '<div style="margin:10px 0"><b>'+(current.state.subscriptions.find(x=>x.id==sid)?.title||sid)+'</b></div>';
-    html += list.map(s=>{
-      const active = current.state.connected && current.state.active_tag==s.tag ? 'active' : '';
-      return '<div class="server '+active+'" onclick="connect(''+sid+'',''+s.tag+'')">'+
-        '<span>'+(s.name||s.tag)+'</span>'+
-        '<span class="ping" onclick="event.stopPropagation();ping(''+sid+'',''+s.tag+'')">ping</span>'+
-      '</div>';
-    }).join('');
-  }
-  document.getElementById('servers').innerHTML = html || '<div class="meta">Нет серверов. Нажмите Синхронизировать.</div>';
-}
-function renderMeta(m){
-  let t = [];
-  if(m.profile_title) t.push(m.profile_title);
-  if(m.subscription_userinfo) t.push(m.subscription_userinfo);
-  document.getElementById('meta').innerText = t.join(' | ');
-}
-function renderStatus(st){
-  let s = st.connected ? '&#x1F7E2; Подключен: '+st.active_tag : '&#x1F534; Отключен';
-  document.getElementById('status').innerText = s;
-}
-function renderFailover(fo){
-  if(!fo) return;
-  let html = '';
-  if(current.settings.failover_enabled){
-    html += 'Failover: включен | Проверка: '+fo.last_check+' | Фейлы: '+fo.fails+'/3';
-    if(fo.fails > 0) html = '<span style="color:#f44336">'+html+'</span>';
+
+function renderStatus() {
+  const s = data.state || {};
+  const dot = document.getElementById('status-dot');
+  const txt = document.getElementById('status-text');
+  const srvLine = document.getElementById('active-server-line');
+  const srv = document.getElementById('active-server');
+  const foLine = document.getElementById('failover-line');
+  const fo = document.getElementById('failover-info');
+
+  if (s.connected) {
+    dot.className = 'dot on';
+    txt.textContent = 'Подключено';
+    srvLine.style.display = 'flex';
+    srv.textContent = (s.active_tag || '—') + ' (' + (s.active_sub_id || '') + ')';
+    document.getElementById('btn-disconnect').style.display = 'inline-block';
   } else {
-    html = 'Failover: выключен';
+    dot.className = 'dot off';
+    txt.textContent = 'Отключено';
+    srvLine.style.display = 'none';
+    document.getElementById('btn-disconnect').style.display = 'none';
   }
-  document.getElementById('failover-status').innerHTML = html;
-}
-function renderAWGLinks(subs, groups){
-  let html = '';
-  for(const sub of subs){
-    if(!groups[sub.id]) continue;
-    const base = window.location.origin;
-    html += '<div style="margin:8px 0"><b>'+(sub.title||sub.id)+'</b></div>';
-    html += '<div class="awg-link">sing-box JSON: '+base+'/api/awg-sub/'+sub.id+'</div>';
-    html += '<div class="awg-link">Share links: '+base+'/api/share-links/'+sub.id+'</div>';
+
+  const foData = data.failover || {};
+  if (data.settings && data.settings.failover_enabled) {
+    foLine.style.display = 'flex';
+    fo.textContent = 'Фейлов: ' + (foData.fails || 0) + ' | Последняя проверка: ' + (foData.last_check || '—');
+  } else {
+    foLine.style.display = 'none';
   }
-  document.getElementById('awg-links').innerHTML = html || '<div class="meta">Нет активных подписок</div>';
+
+  const ps = data.port_status || {};
+  document.getElementById('port-socks').textContent = ps.socks === true ? '✅ ' + data.settings.socks_port : (ps.socks ? '✅ ' + data.settings.socks_port : '❌');
+  document.getElementById('port-http').textContent = ps.http === true ? '✅ ' + data.settings.http_port : (ps.http ? '✅ ' + data.settings.http_port : '❌');
+  document.getElementById('port-redir').textContent = ps.redir === true ? '✅ ' + data.settings.redir_port : (ps.redir ? '✅ ' + data.settings.redir_port : '❌');
+  document.getElementById('port-tproxy').textContent = data.tproxy_supported ? '✅ Доступен' : '❌ Недоступен';
 }
-async function saveSettings(){
-  await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    engine: document.getElementById('engine').value,
-    routing_mode: document.getElementById('routing_mode').value,
-    failover_enabled: document.getElementById('failover_enabled').checked,
-    failover_interval: parseInt(document.getElementById('failover_interval').value) || 30
-  })});
-  load();
+
+function renderServers() {
+  const list = document.getElementById('server-list');
+  const servers = (data.servers || []);
+  const activeTag = (data.state || {}).active_tag;
+  if (!servers.length) { list.innerHTML = '<div style="color:var(--muted)">Нет серверов. Добавьте подписку и синхронизируйте.</div>'; return; }
+  list.innerHTML = servers.map(sv => {
+    const isActive = sv.tag === activeTag && (data.state || {}).connected;
+    return `<div class="srv ${isActive ? 'active' : ''}" onclick="connect('${sv.sub_id}', '${sv.tag}')">
+      <div>
+        <div class="srv-name">${sv.name || sv.tag}</div>
+        <div class="srv-meta">${sv.protocol} | ${sv.address}:${sv.port}</div>
+      </div>
+      <div class="srv-actions">
+        <button class="small" onclick="event.stopPropagation(); ping('${sv.sub_id}', '${sv.tag}')">ping</button>
+        <button class="small ${isActive ? 'danger' : ''}" onclick="event.stopPropagation(); ${isActive ? 'disconnect()' : `connect('${sv.sub_id}', '${sv.tag}')`}">${isActive ? 'off' : 'on'}</button>
+      </div>
+    </div>`;
+  }).join('');
 }
-async function addSub(){
-  await api('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    url: document.getElementById('sub_url').value,
-    fallback: document.getElementById('sub_fallback').value
-  })});
-  document.getElementById('sub_url').value='';
-  document.getElementById('sub_fallback').value='';
-  load();
+
+function renderSubs() {
+  const list = document.getElementById('sub-list');
+  const subs = (data.state || {}).subscriptions || [];
+  if (!subs.length) { list.innerHTML = '<div style="color:var(--muted)">Нет подписок.</div>'; return; }
+  list.innerHTML = subs.map(sub => `
+    <div class="srv" style="cursor:default">
+      <div>
+        <div class="srv-name">${sub.title || sub.id}</div>
+        <div class="srv-meta">${sub.url}</div>
+      </div>
+      <div class="srv-actions">
+        <button class="small danger" onclick="delSub('${sub.id}')">удалить</button>
+      </div>
+    </div>
+  `).join('');
 }
-async function removeSub(id){
-  await api('/api/subscriptions?id='+id,{method:'DELETE'});
-  load();
+
+function renderSettings() {
+  const s = data.settings || {};
+  document.getElementById('set-engine').value = s.engine || 'xray';
+  document.getElementById('set-routing').value = s.routing_mode || 'none';
+  document.getElementById('set-socks').value = s.socks_port || 10808;
+  document.getElementById('set-http').value = s.http_port || 10809;
+  document.getElementById('set-redir').value = s.redir_port || 12345;
+  document.getElementById('set-listen').value = s.listen_addr || ':3333';
+  document.getElementById('set-failover').checked = s.failover_enabled;
+  document.getElementById('set-failover-int').value = s.failover_interval || 30;
+  document.getElementById('set-dns').checked = s.dns_over_tunnel;
+  document.getElementById('set-domains').value = s.direct_domains || '';
+  document.getElementById('set-user').value = s.auth_user || '';
+  document.getElementById('set-pass').value = s.auth_pass || '';
+  document.getElementById('set-tproxy').checked = s.tproxy_enabled;
+  document.getElementById('set-cron').checked = s.cron_check;
+  document.getElementById('tproxy-hint').textContent = data.tproxy_supported
+    ? 'TPROXY модуль найден в ядре. UDP-трафик будет заворачиваться через прокси.'
+    : 'TPROXY не найден. Будет использоваться REDIRECT (только TCP 80/443 + UDP 53). Для UDP нужен модуль xt_TPROXY.';
 }
-async function sync(){
-  await api('/api/sync',{method:'POST'});
-  load();
+
+async function sync() {
+  const r = await api('/api/sync', {method:'POST'});
+  if (r) { data = r; renderStatus(); renderServers(); renderSubs(); }
 }
-async function connect(sid, tag){
-  await api('/api/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sub_id:sid,tag:tag})});
-  load();
+
+async function connect(subID, tag) {
+  await api('/api/connect', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({sub_id: subID, tag: tag})
+  });
+  await load();
 }
-async function disconnect(){
-  await api('/api/disconnect',{method:'POST'});
-  load();
+
+async function disconnect() {
+  await api('/api/disconnect', {method:'POST'});
+  await load();
 }
-async function ping(sid, tag){
-  const r = await api('/api/ping?sub_id='+sid+'&tag='+tag);
-  alert(r.ok ? 'Ping: '+r.ms+'ms' : 'Error: '+r.error);
+
+async function ping(subID, tag) {
+  const r = await api('/api/ping?sub_id=' + encodeURIComponent(subID) + '&tag=' + encodeURIComponent(tag));
+  alert(r ? (r.ok ? 'OK ' + r.ms + 'ms' : 'FAIL: ' + r.error) : 'error');
 }
+
+async function addSub() {
+  const url = document.getElementById('sub-url').value.trim();
+  const title = document.getElementById('sub-title').value.trim();
+  const fallback = document.getElementById('sub-fallback').value.trim();
+  if (!url) return alert('Введите URL');
+  await api('/api/subscriptions', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({url, title, fallback})
+  });
+  document.getElementById('sub-url').value = '';
+  document.getElementById('sub-title').value = '';
+  document.getElementById('sub-fallback').value = '';
+  await load();
+}
+
+async function delSub(id) {
+  if (!confirm('Удалить подписку?')) return;
+  await api('/api/subscriptions?id=' + encodeURIComponent(id), {method:'DELETE'});
+  await load();
+}
+
+async function saveSettings() {
+  const body = {
+    engine: document.getElementById('set-engine').value,
+    routing_mode: document.getElementById('set-routing').value,
+    socks_port: parseInt(document.getElementById('set-socks').value),
+    http_port: parseInt(document.getElementById('set-http').value),
+    redir_port: parseInt(document.getElementById('set-redir').value),
+    listen_addr: document.getElementById('set-listen').value,
+    failover_enabled: document.getElementById('set-failover').checked,
+    failover_interval: parseInt(document.getElementById('set-failover-int').value),
+    dns_over_tunnel: document.getElementById('set-dns').checked,
+    direct_domains: document.getElementById('set-domains').value,
+    auth_user: document.getElementById('set-user').value,
+    auth_pass: document.getElementById('set-pass').value,
+    tproxy_enabled: document.getElementById('set-tproxy').checked,
+    cron_check: document.getElementById('set-cron').checked,
+  };
+  await api('/api/settings', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(body)
+  });
+  await load();
+  alert('Сохранено');
+}
+
 load();
+setInterval(load, 10000);
 </script>
 </body>
 </html>

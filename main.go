@@ -33,15 +33,20 @@ const (
 )
 
 type AppSettings struct {
-	ListenAddr        string `json:"listen_addr"`
-	SocksPort         int    `json:"socks_port"`
-	HttpPort          int    `json:"http_port"`
-	RedirPort         int    `json:"redir_port"`
-	CronCheck         bool   `json:"cron_check"`
-	Engine            string `json:"engine"`            // "xray" | "sing-box"
-	RoutingMode       string `json:"routing_mode"`      // "none" | "redirect"
-	FailoverEnabled   bool   `json:"failover_enabled"`
-	FailoverInterval  int    `json:"failover_interval"` // seconds, 0 = off
+	ListenAddr       string `json:"listen_addr"`
+	SocksPort        int    `json:"socks_port"`
+	HttpPort         int    `json:"http_port"`
+	RedirPort        int    `json:"redir_port"`
+	CronCheck        bool   `json:"cron_check"`
+	Engine           string `json:"engine"`
+	RoutingMode      string `json:"routing_mode"`
+	FailoverEnabled  bool   `json:"failover_enabled"`
+	FailoverInterval int    `json:"failover_interval"`
+	AuthUser         string `json:"auth_user"`
+	AuthPass         string `json:"auth_pass"`
+	TProxyEnabled    bool   `json:"tproxy_enabled"`
+	DNSOverTunnel    bool   `json:"dns_over_tunnel"`
+	DirectDomains    string `json:"direct_domains"`
 }
 
 type AppState struct {
@@ -52,10 +57,11 @@ type AppState struct {
 }
 
 type SubEntry struct {
-	ID       string `json:"id"`
-	URL      string `json:"url"`
-	Fallback string `json:"fallback"`
-	Title    string `json:"title"`
+	ID       string            `json:"id"`
+	URL      string            `json:"url"`
+	Fallback string            `json:"fallback"`
+	Title    string            `json:"title"`
+	Headers  map[string]string `json:"headers"`
 }
 
 var (
@@ -64,7 +70,6 @@ var (
 	state    AppState
 	subMeta  SubMeta
 
-	// v2.4: failover state
 	failoverMu        sync.Mutex
 	failoverFails     int
 	lastFailoverCheck time.Time
@@ -102,7 +107,12 @@ func main() {
 		settings.FailoverInterval = 30
 	}
 
-	// v2.3: auto-detect free web UI port
+	if !settings.TProxyEnabled && detectTProxySupport() {
+		settings.TProxyEnabled = true
+		saveSettings()
+		log.Printf("TProxy support detected and enabled")
+	}
+
 	origAddr := settings.ListenAddr
 	settings.ListenAddr = autoListenAddr(settings.ListenAddr)
 	if settings.ListenAddr != origAddr {
@@ -111,29 +121,46 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/status", handleStatus)
-	mux.HandleFunc("/api/settings", handleSettings)
-	mux.HandleFunc("/api/subscriptions", handleSubscriptions)
-	mux.HandleFunc("/api/sync", handleSync)
-	mux.HandleFunc("/api/connect", handleConnect)
-	mux.HandleFunc("/api/disconnect", handleDisconnect)
-	mux.HandleFunc("/api/ping", handlePing)
+	api := func(fn http.HandlerFunc) http.HandlerFunc {
+		return authMiddleware(fn)
+	}
 
-	// v2.3: awg-manager compatible endpoints
-	mux.HandleFunc("/api/awg-sub/", handleAWGSub)
-	mux.HandleFunc("/api/share-links/", handleShareLinks)
-	mux.HandleFunc("/api/singbox-config/", handleSingboxConfig)
-
+	mux.HandleFunc("/api/status", api(handleStatus))
+	mux.HandleFunc("/api/settings", api(handleSettings))
+	mux.HandleFunc("/api/subscriptions", api(handleSubscriptions))
+	mux.HandleFunc("/api/sync", api(handleSync))
+	mux.HandleFunc("/api/connect", api(handleConnect))
+	mux.HandleFunc("/api/disconnect", api(handleDisconnect))
+	mux.HandleFunc("/api/ping", api(handlePing))
+	mux.HandleFunc("/api/awg-sub/", api(handleAWGSub))
+	mux.HandleFunc("/api/share-links/", api(handleShareLinks))
+	mux.HandleFunc("/api/singbox-config/", api(handleSingboxConfig))
 	mux.HandleFunc("/", handleStatic)
 
-	// v2.4: start failover goroutine
 	go failoverLoop()
 
-	log.Printf("happ-keenetic v2.4 starting on %s", settings.ListenAddr)
+	log.Printf("happ-keenetic v2.5 starting on %s", settings.ListenAddr)
 	log.Fatal(http.ListenAndServe(settings.ListenAddr, mux))
 }
 
-// ---------- Port helpers ----------
+func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.RLock()
+		user := settings.AuthUser
+		pass := settings.AuthPass
+		mu.RUnlock()
+
+		if user != "" || pass != "" {
+			u, p, ok := r.BasicAuth()
+			if !ok || u != user || p != pass {
+				w.Header().Set("WWW-Authenticate", `Basic realm="happ-keenetic"`)
+				http.Error(w, "Unauthorized", 401)
+				return
+			}
+		}
+		next(w, r)
+	}
+}
 
 func checkPortAvailable(addr string) bool {
 	ln, err := net.Listen("tcp", addr)
@@ -176,7 +203,23 @@ func autoListenAddr(addr string) string {
 	return fmt.Sprintf(":%d", free)
 }
 
-// ---------- Failover (v2.4) ----------
+func detectTProxySupport() bool {
+	err := exec.Command("sh", "-c", "lsmod | grep -q TPROXY || modprobe xt_TPROXY 2>/dev/null").Run()
+	return err == nil
+}
+
+func proxyHealthCheck(socksPort int) bool {
+	cmd := exec.Command("curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+		"--connect-timeout", "3", "--max-time", "5",
+		"--socks5-hostname", fmt.Sprintf("127.0.0.1:%d", socksPort),
+		"http://www.gstatic.com/generate_204")
+	out, err := cmd.Output()
+	if err == nil {
+		code := strings.TrimSpace(string(out))
+		return code == "204" || code == "200"
+	}
+	return false
+}
 
 func failoverLoop() {
 	for {
@@ -186,6 +229,7 @@ func failoverLoop() {
 		enabled := settings.FailoverEnabled
 		interval := settings.FailoverInterval
 		connected := state.Connected
+		socksPort := settings.SocksPort
 		mu.RUnlock()
 
 		if !enabled || interval <= 0 || !connected {
@@ -225,10 +269,8 @@ func failoverLoop() {
 		lastFailoverCheck = time.Now()
 		failoverMu.Unlock()
 
-		timeout := 3 * time.Second
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort(currentSrv.Address, strconv.Itoa(currentSrv.Port)), timeout)
-		if err == nil {
-			conn.Close()
+		ok := proxyHealthCheck(socksPort)
+		if ok {
 			failoverMu.Lock()
 			failoverFails = 0
 			failoverMu.Unlock()
@@ -240,13 +282,12 @@ func failoverLoop() {
 		ff := failoverFails
 		failoverMu.Unlock()
 
-		log.Printf("failover: ping failed for %s (%s:%d), fail count: %d", tag, currentSrv.Address, currentSrv.Port, ff)
+		log.Printf("failover: proxy health check failed for %s (%s:%d), fail count: %d", tag, currentSrv.Address, currentSrv.Port, ff)
 
 		if ff < 3 {
 			continue
 		}
 
-		// Switch to next server
 		nextIdx := (currentIdx + 1) % len(servers)
 		nextSrv := &servers[nextIdx]
 
@@ -257,7 +298,7 @@ func failoverLoop() {
 		mu.Unlock()
 		saveState()
 
-		if err := restartEngine(nextSrv); err != nil {
+		if err := restartEngine(servers); err != nil {
 			log.Printf("failover: restartEngine error: %v", err)
 			continue
 		}
@@ -267,8 +308,6 @@ func failoverLoop() {
 		failoverMu.Unlock()
 	}
 }
-
-// ---------- Storage ----------
 
 func loadSettings() {
 	p := filepath.Join(appDir, settingsFile)
@@ -303,8 +342,6 @@ func saveSubMeta() {
 	os.WriteFile(filepath.Join(appDir, subMetaFile), b, 0644)
 }
 
-// ---------- Handlers ----------
-
 func handleStatus(w http.ResponseWriter, r *http.Request) {
 	mu.RLock()
 	defer mu.RUnlock()
@@ -325,17 +362,20 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	lfc := lastFailoverCheck
 	failoverMu.Unlock()
 
+	tproxySupported := detectTProxySupport()
+
 	resp := map[string]interface{}{
-		"settings":       settings,
-		"state":          state,
-		"sub_meta":       subMeta,
-		"engines":        []string{"xray", "sing-box"},
-		"routing_modes":  []string{"none", "redirect"},
-		"port_status":    portStatus,
+		"settings": settings,
+		"state":    state,
+		"sub_meta": subMeta,
+		"engines":  []string{"xray", "sing-box"},
+		"routing_modes":    []string{"none", "redirect"},
+		"port_status":      portStatus,
+		"tproxy_supported": tproxySupported,
 		"failover": map[string]interface{}{
-			"fails":            ff,
-			"last_check":       lfc.Format("15:04:05"),
-			"last_check_unix":  lfc.Unix(),
+			"fails":           ff,
+			"last_check":      lfc.Format("15:04:05"),
+			"last_check_unix": lfc.Unix(),
 		},
 	}
 	json.NewEncoder(w).Encode(resp)
@@ -372,6 +412,13 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 		if s.FailoverInterval > 0 {
 			settings.FailoverInterval = s.FailoverInterval
 		}
+		settings.AuthUser = s.AuthUser
+		settings.AuthPass = s.AuthPass
+		settings.TProxyEnabled = s.TProxyEnabled
+		settings.DNSOverTunnel = s.DNSOverTunnel
+		if s.DirectDomains != "" {
+			settings.DirectDomains = s.DirectDomains
+		}
 		mu.Unlock()
 		saveSettings()
 		updateCron()
@@ -395,6 +442,9 @@ func handleSubscriptions(w http.ResponseWriter, r *http.Request) {
 		}
 		if sub.ID == "" {
 			sub.ID = hashURL(sub.URL)
+		}
+		if sub.Headers == nil {
+			sub.Headers = map[string]string{}
 		}
 		state.Subscriptions = append(state.Subscriptions, sub)
 		saveState()
@@ -431,9 +481,14 @@ func handleSync(w http.ResponseWriter, r *http.Request) {
 		if sub.URL == "" {
 			continue
 		}
-		result, err := fetchSubscription(sub.URL, sub.Fallback)
+		result, err := fetchSubscription(sub.URL, sub.Fallback, sub.Headers)
 		if err != nil {
 			log.Printf("sync error for %s: %v", sub.URL, err)
+			if cached, ok := subMeta.Servers[sub.ID]; ok && len(cached) > 0 {
+				log.Printf("sync: using cached servers for %s (%d servers)", sub.ID, len(cached))
+				newMeta.Servers[sub.ID] = cached
+				allServers = append(allServers, cached...)
+			}
 			continue
 		}
 		newMeta.ProfileTitle = result.ProfileTitle
@@ -512,7 +567,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	state.Connected = true
 	saveState()
 
-	if err := restartEngine(selected); err != nil {
+	if err := restartEngine(servers); err != nil {
 		state.Connected = false
 		saveState()
 		http.Error(w, err.Error(), 500)
@@ -567,8 +622,6 @@ func handlePing(w http.ResponseWriter, r *http.Request) {
 	conn.Close()
 	json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "ms": int(duration.Milliseconds())})
 }
-
-// ---------- AWG-Manager bridge (v2.3) ----------
 
 func handleAWGSub(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -701,8 +754,6 @@ func handleSingboxConfig(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
-// ---------- Static UI (reads from disk) ----------
-
 func handleStatic(w http.ResponseWriter, r *http.Request) {
 	b, err := os.ReadFile(filepath.Join(appDir, staticFile))
 	if err != nil {
@@ -713,12 +764,9 @@ func handleStatic(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
-// ---------- Engine management ----------
-
-func restartEngine(srv *ServerConfig) error {
+func restartEngine(servers []ServerConfig) error {
 	stopEngine()
 
-	// v2.3: auto-detect free engine ports
 	socksPort := settings.SocksPort
 	httpPort := settings.HttpPort
 	redirPort := settings.RedirPort
@@ -726,7 +774,7 @@ func restartEngine(srv *ServerConfig) error {
 	if !checkPortAvailable(fmt.Sprintf("127.0.0.1:%d", socksPort)) {
 		free := findFreePort("127.0.0.1", socksPort+1)
 		if free == 0 {
-			return fmt.Errorf("no free port for socks in range %d-%d", socksPort+1, socksPort+100)
+			return fmt.Errorf("no free port for socks")
 		}
 		log.Printf("WARNING: socks port %d busy, using %d", socksPort, free)
 		socksPort = free
@@ -734,7 +782,7 @@ func restartEngine(srv *ServerConfig) error {
 	if !checkPortAvailable(fmt.Sprintf("127.0.0.1:%d", httpPort)) {
 		free := findFreePort("127.0.0.1", httpPort+1)
 		if free == 0 {
-			return fmt.Errorf("no free port for http in range %d-%d", httpPort+1, httpPort+100)
+			return fmt.Errorf("no free port for http")
 		}
 		log.Printf("WARNING: http port %d busy, using %d", httpPort, free)
 		httpPort = free
@@ -742,17 +790,27 @@ func restartEngine(srv *ServerConfig) error {
 	if settings.RoutingMode == "redirect" && !checkPortAvailable(fmt.Sprintf(":%d", redirPort)) {
 		free := findFreePort("", redirPort+1)
 		if free == 0 {
-			return fmt.Errorf("no free port for redirect in range %d-%d", redirPort+1, redirPort+100)
+			return fmt.Errorf("no free port for redirect")
 		}
 		log.Printf("WARNING: redirect port %d busy, using %d", redirPort, free)
 		redirPort = free
 	}
 
 	var cfg map[string]interface{}
+	activeTag := ""
+	if len(servers) > 0 {
+		mu.RLock()
+		activeTag = state.ActiveTag
+		mu.RUnlock()
+		if activeTag == "" {
+			activeTag = servers[0].Tag
+		}
+	}
+
 	if settings.Engine == "xray" {
-		cfg = buildXrayConfig(srv, socksPort, httpPort, redirPort)
+		cfg = buildXrayConfig(servers, activeTag, socksPort, httpPort, redirPort)
 	} else {
-		cfg = buildSingboxConfig(srv, socksPort, httpPort, redirPort)
+		cfg = buildSingboxConfig(servers, activeTag, socksPort, httpPort, redirPort)
 	}
 
 	b, _ := json.MarshalIndent(cfg, "", "  ")
@@ -783,32 +841,60 @@ func restartEngine(srv *ServerConfig) error {
 }
 
 func stopEngine() {
-	applyRedirectRules(false, 0)
 	exec.Command("killall", "-9", "xray").Run()
 	exec.Command("killall", "-9", "sing-box").Run()
-	time.Sleep(200 * time.Millisecond)
+	applyRedirectRules(false, 0)
 }
 
 func applyRedirectRules(enable bool, redirPort int) {
 	if enable {
-		exec.Command("sh", "-c", fmt.Sprintf(`iptables -t nat -N HAPP_REDIR 2>/dev/null
+		if settings.TProxyEnabled {
+			exec.Command("sh", "-c", fmt.Sprintf(`ip rule add fwmark 1 table 100 2>/dev/null
+ip route add local 0.0.0.0/0 dev lo table 100 2>/dev/null
+iptables -t mangle -N HAPP_REDIR 2>/dev/null
+iptables -t mangle -F HAPP_REDIR
+iptables -t mangle -A HAPP_REDIR -d 0.0.0.0/8 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 10.0.0.0/8 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 127.0.0.0/8 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 169.254.0.0/16 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 172.16.0.0/12 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 192.168.0.0/16 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 224.0.0.0/4 -j RETURN
+iptables -t mangle -A HAPP_REDIR -d 240.0.0.0/4 -j RETURN
+iptables -t mangle -A HAPP_REDIR -p tcp -j TPROXY --on-port %d --tproxy-mark 1
+iptables -t mangle -A HAPP_REDIR -p udp -j TPROXY --on-port %d --tproxy-mark 1
+iptables -t mangle -C PREROUTING -j HAPP_REDIR 2>/dev/null || iptables -t mangle -A PREROUTING -j HAPP_REDIR`, redirPort, redirPort)).Run()
+		} else {
+			exec.Command("sh", "-c", fmt.Sprintf(`iptables -t nat -N HAPP_REDIR 2>/dev/null
 iptables -t nat -F HAPP_REDIR
 iptables -t nat -A HAPP_REDIR -d 127.0.0.0/8 -j RETURN
 iptables -t nat -A HAPP_REDIR -d 192.168.0.0/16 -j RETURN
 iptables -t nat -A HAPP_REDIR -d 10.0.0.0/8 -j RETURN
 iptables -t nat -A HAPP_REDIR -p tcp --dport 80 -j REDIRECT --to-ports %d
 iptables -t nat -A HAPP_REDIR -p tcp --dport 443 -j REDIRECT --to-ports %d
-iptables -t nat -C PREROUTING -j HAPP_REDIR 2>/dev/null || iptables -t nat -A PREROUTING -j HAPP_REDIR`, redirPort, redirPort)).Run()
+iptables -t nat -A HAPP_REDIR -p udp --dport 53 -j REDIRECT --to-ports %d
+iptables -t nat -C PREROUTING -j HAPP_REDIR 2>/dev/null || iptables -t nat -A PREROUTING -j HAPP_REDIR`, redirPort, redirPort, redirPort)).Run()
+		}
 	} else {
 		exec.Command("sh", "-c", `iptables -t nat -D PREROUTING -j HAPP_REDIR 2>/dev/null
 iptables -t nat -F HAPP_REDIR 2>/dev/null
-iptables -t nat -X HAPP_REDIR 2>/dev/null`).Run()
+iptables -t nat -X HAPP_REDIR 2>/dev/null
+iptables -t mangle -D PREROUTING -j HAPP_REDIR 2>/dev/null
+iptables -t mangle -F HAPP_REDIR 2>/dev/null
+iptables -t mangle -X HAPP_REDIR 2>/dev/null
+ip rule del fwmark 1 table 100 2>/dev/null
+ip route del local 0.0.0.0/0 dev lo table 100 2>/dev/null`).Run()
 	}
 }
 
-// ---------- Config builders ----------
+func deepCopyMap(m map[string]interface{}) map[string]interface{} {
+	b, _ := json.Marshal(m)
+	var out map[string]interface{}
+	json.Unmarshal(b, &out)
+	return out
+}
 
-func buildXrayConfig(srv *ServerConfig, socksPort, httpPort, redirPort int) map[string]interface{} {
+func buildXrayConfig(servers []ServerConfig, activeTag string, socksPort, httpPort, redirPort int) map[string]interface{} {
 	inbounds := []map[string]interface{}{
 		{
 			"tag":      "socks-in",
@@ -827,22 +913,45 @@ func buildXrayConfig(srv *ServerConfig, socksPort, httpPort, redirPort int) map[
 	}
 
 	if settings.RoutingMode == "redirect" {
-		inbounds = append(inbounds, map[string]interface{}{
+		redirInbound := map[string]interface{}{
 			"tag":      "redir-in",
 			"protocol": "dokodemo-door",
 			"listen":   "0.0.0.0",
 			"port":     redirPort,
 			"settings": map[string]interface{}{"network": "tcp,udp", "followRedirect": true},
-		})
+			"sniffing": map[string]interface{}{
+				"enabled":      true,
+				"destOverride": []string{"http", "tls", "quic"},
+			},
+		}
+		if settings.TProxyEnabled {
+			redirInbound["streamSettings"] = map[string]interface{}{
+				"sockopt": map[string]interface{}{"tproxy": "tproxy"},
+			}
+		}
+		inbounds = append(inbounds, redirInbound)
 	}
 
-	outbounds := []map[string]interface{}{
-		srv.Outbound,
-		{"protocol": "freedom", "tag": "direct"},
-		{"protocol": "blackhole", "tag": "block"},
+	outbounds := make([]map[string]interface{}, 0, len(servers)+2)
+	proxyTags := make([]string, 0, len(servers))
+
+	for i, srv := range servers {
+		ob := deepCopyMap(srv.Outbound)
+		tag := fmt.Sprintf("proxy-%d", i+1)
+		if i == 0 {
+			tag = "proxy"
+		}
+		ob["tag"] = tag
+		outbounds = append(outbounds, ob)
+		proxyTags = append(proxyTags, tag)
 	}
 
-	return map[string]interface{}{
+	outbounds = append(outbounds,
+		map[string]interface{}{"protocol": "freedom", "tag": "direct", "settings": map[string]interface{}{"domainStrategy": "UseIP"}},
+		map[string]interface{}{"protocol": "blackhole", "tag": "block", "settings": map[string]interface{}{"response": map[string]interface{}{"type": "http"}}},
+	)
+
+	cfg := map[string]interface{}{
 		"log": map[string]interface{}{
 			"access":   "",
 			"error":    "/opt/var/log/xray/error.log",
@@ -851,32 +960,145 @@ func buildXrayConfig(srv *ServerConfig, socksPort, httpPort, redirPort int) map[
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 	}
+
+	if settings.DNSOverTunnel {
+		cfg["dns"] = map[string]interface{}{
+			"tag": "dns-internal",
+			"servers": []map[string]interface{}{
+				{"address": "8.8.8.8", "port": 53, "domains": []string{"geosite:google", "geosite:netflix", "geosite:telegram"}},
+				{"address": "1.1.1.1", "port": 53, "domains": []string{"geosite:google"}},
+				{"address": "77.88.8.8", "port": 53, "domains": []string{"geosite:category-ru"}, "expectIPs": []string{"geoip:ru"}},
+				{"address": "localhost", "port": 53},
+			},
+			"queryStrategy": "UseIP",
+		}
+	}
+
+	if len(servers) > 1 {
+		cfg["burstObservatory"] = map[string]interface{}{
+			"pingConfig": map[string]interface{}{
+				"destination":  "http://www.gstatic.com/generate_204",
+				"interval":     "2m",
+				"connectivity": "",
+				"timeout":      "3s",
+				"sampling":     3,
+			},
+			"subjectSelector": []string{"proxy-"},
+		}
+		cfg["observatory"] = map[string]interface{}{
+			"pingConfig": map[string]interface{}{
+				"destination":  "http://www.gstatic.com/generate_204",
+				"interval":     "2m",
+				"connectivity": "",
+				"timeout":      "3s",
+				"sampling":     3,
+			},
+			"subjectSelector": []string{"proxy-"},
+		}
+	}
+
+	rules := []map[string]interface{}{
+		{"type": "field", "protocol": []string{"bittorrent"}, "outboundTag": "direct"},
+		{"type": "field", "domain": []string{"geosite:category-ads-all", "geosite:google-ads"}, "outboundTag": "block"},
+	}
+
+	if settings.DirectDomains != "" {
+		domains := strings.Split(settings.DirectDomains, ",")
+		for i := range domains {
+			domains[i] = strings.TrimSpace(domains[i])
+		}
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"domain":      domains,
+			"outboundTag": "direct",
+		})
+	}
+
+	rules = append(rules,
+		map[string]interface{}{"type": "field", "ip": []string{"geoip:private", "geoip:ru"}, "outboundTag": "direct"},
+	)
+
+	if len(servers) > 1 {
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"network":     "tcp,udp",
+			"balancerTag": "Auto_Balancer",
+		})
+		cfg["routing"] = map[string]interface{}{
+			"domainStrategy": "IPIfNonMatch",
+			"domainMatcher":  "hybrid",
+			"balancers": []map[string]interface{}{
+				{
+					"tag":      "Auto_Balancer",
+					"selector": []string{"proxy-"},
+					"strategy": map[string]interface{}{
+						"type": "leastLoad",
+						"settings": map[string]interface{}{
+							"maxRTT":    "1500ms",
+							"expected":  7,
+							"baselines": []string{"200ms", "500ms"},
+							"tolerance": 0,
+						},
+					},
+					"fallbackTag": "proxy-1",
+				},
+			},
+			"rules": rules,
+		}
+	} else {
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"network":     "tcp,udp",
+			"outboundTag": "proxy",
+		})
+		cfg["routing"] = map[string]interface{}{
+			"domainStrategy": "IPIfNonMatch",
+			"domainMatcher":  "hybrid",
+			"rules":          rules,
+		}
+	}
+
+	return cfg
 }
 
-func buildSingboxConfig(srv *ServerConfig, socksPort, httpPort, redirPort int) map[string]interface{} {
+func buildSingboxConfig(servers []ServerConfig, activeTag string, socksPort, httpPort, redirPort int) map[string]interface{} {
 	inbounds := []map[string]interface{}{
 		{"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": socksPort},
 		{"type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": httpPort},
 	}
 
 	if settings.RoutingMode == "redirect" {
-		inbounds = append(inbounds, map[string]interface{}{
-			"type":         "redirect",
-			"tag":          "redir-in",
-			"listen":       "0.0.0.0",
-			"listen_port":  redirPort,
-			"sniff":        true,
+		redir := map[string]interface{}{
+			"type":                       "redirect",
+			"tag":                        "redir-in",
+			"listen":                     "0.0.0.0",
+			"listen_port":                redirPort,
+			"sniff":                      true,
 			"sniff_override_destination": false,
-		})
+		}
+		inbounds = append(inbounds, redir)
 	}
 
-	outbounds := []map[string]interface{}{
-		srv.Outbound,
-		{"type": "direct", "tag": "direct"},
-		{"type": "block", "tag": "block"},
+	outbounds := make([]map[string]interface{}, 0, len(servers)+2)
+	for i, srv := range servers {
+		sb := ToSingboxOutbound(srv.Outbound, srv.Name)
+		if sb == nil {
+			continue
+		}
+		tag := fmt.Sprintf("proxy-%d", i+1)
+		if i == 0 {
+			tag = "proxy"
+		}
+		sb["tag"] = tag
+		outbounds = append(outbounds, sb)
 	}
 
-	return map[string]interface{}{
+	outbounds = append(outbounds,
+		map[string]interface{}{"type": "direct", "tag": "direct"},
+		map[string]interface{}{"type": "block", "tag": "block"},
+	)
+
+	cfg := map[string]interface{}{
 		"log": map[string]interface{}{
 			"level":  "warn",
 			"output": "/opt/var/log/xray/error.log",
@@ -884,23 +1106,75 @@ func buildSingboxConfig(srv *ServerConfig, socksPort, httpPort, redirPort int) m
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 	}
+
+	if settings.DNSOverTunnel {
+		cfg["dns"] = map[string]interface{}{
+			"servers": []map[string]interface{}{
+				{"tag": "dns-proxy", "address": "tls://1.1.1.1", "address_resolver": "dns-direct", "detour": "proxy"},
+				{"tag": "dns-direct", "address": "udp://77.88.8.8", "detour": "direct"},
+			},
+			"rules": []map[string]interface{}{
+				{"domain_suffix": []string{".ru", ".рф"}, "server": "dns-direct"},
+				{"outbound": "any", "server": "dns-proxy"},
+			},
+		}
+	}
+
+	rules := []map[string]interface{}{
+		{"protocol": "dns", "outbound": "direct"},
+		{"protocol": "bittorrent", "outbound": "direct"},
+	}
+
+	if settings.DirectDomains != "" {
+		domains := strings.Split(settings.DirectDomains, ",")
+		for i := range domains {
+			domains[i] = strings.TrimSpace(domains[i])
+		}
+		rules = append(rules, map[string]interface{}{
+			"domain_suffix": domains,
+			"outbound":      "direct",
+		})
+	}
+
+	rules = append(rules,
+		map[string]interface{}{"ip_is_private": true, "outbound": "direct"},
+		map[string]interface{}{"network": "tcp,udp", "outbound": "proxy"},
+	)
+
+	cfg["route"] = map[string]interface{}{
+		"auto_detect_interface": true,
+		"rules":                 rules,
+	}
+
+	return cfg
 }
 
-// ---------- Subscription fetch ----------
-
-func fetchSubscription(urlStr, fallback string) (*SubscriptionResult, error) {
+func fetchSubscription(urlStr, fallback string, headers map[string]string) (*SubscriptionResult, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(urlStr)
+	req, err := http.NewRequest("GET", urlStr, nil)
 	if err != nil {
 		if fallback != "" {
-			return fetchSubscription(fallback, "")
+			return fetchSubscription(fallback, "", headers)
+		}
+		return nil, err
+	}
+
+	req.Header.Set("User-Agent", "happ-keenetic/2.5")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if fallback != "" {
+			return fetchSubscription(fallback, "", headers)
 		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 && resp.StatusCode <= 599 && fallback != "" {
-		return fetchSubscription(fallback, "")
+		return fetchSubscription(fallback, "", headers)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -937,27 +1211,15 @@ func fetchSubscription(urlStr, fallback string) (*SubscriptionResult, error) {
 }
 
 func updateCron() {
-	if !settings.CronCheck {
-		exec.Command("sh", "-c", fmt.Sprintf("sed -i '/happ-keenetic.*api\\/sync/d' %s", cronFile)).Run()
-		return
-	}
+	mu.RLock()
+	enabled := settings.CronCheck
+	mu.RUnlock()
 
-	interval := 24
-	if subMeta.ProfileUpdateInterval != "" {
-		if v, err := strconv.Atoi(subMeta.ProfileUpdateInterval); err == nil && v > 0 {
-			interval = v
-		}
+	var content string
+	if enabled {
+		content = fmt.Sprintf("*/5 * * * * root cd %s && ./happ-keenetic -sync 2>&1 | logger -t happ-keenetic\n", appDir)
 	}
-
-	line := fmt.Sprintf("0 */%d * * * root curl -s -X POST http://127.0.0.1%s/api/sync >/dev/null 2>&1 # happ-keenetic auto-sync\n", interval, settings.ListenAddr)
-
-	exec.Command("sh", "-c", fmt.Sprintf("sed -i '/happ-keenetic.*api\\/sync/d' %s", cronFile)).Run()
-	f, _ := os.OpenFile(cronFile, os.O_APPEND|os.O_WRONLY, 0644)
-	if f != nil {
-		f.WriteString(line)
-		f.Close()
-	}
-	exec.Command("/opt/etc/init.d/S10cron", "restart").Run()
+	os.WriteFile(cronFile, []byte(content), 0644)
 }
 
 func hashURL(s string) string {

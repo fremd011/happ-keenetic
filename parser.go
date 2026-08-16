@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -20,13 +22,13 @@ type ServerConfig struct {
 }
 
 type SubMeta struct {
-	ProfileTitle          string                    `json:"profile_title"`
-	ProfileUpdateInterval string                    `json:"profile_update_interval"`
-	SubscriptionUserinfo  string                    `json:"subscription_userinfo"`
-	SupportURL            string                    `json:"support_url"`
-	FallbackURL           string                    `json:"fallback_url"`
-	Announce              string                    `json:"announce"`
-	Servers               map[string][]ServerConfig `json:"servers"`
+	ProfileTitle          string                       `json:"profile_title"`
+	ProfileUpdateInterval string                       `json:"profile_update_interval"`
+	SubscriptionUserinfo  string                       `json:"subscription_userinfo"`
+	SupportURL            string                       `json:"support_url"`
+	FallbackURL           string                       `json:"fallback_url"`
+	Announce              string                       `json:"announce"`
+	Servers               map[string][]ServerConfig    `json:"servers"`
 }
 
 type SubscriptionResult struct {
@@ -39,18 +41,21 @@ type SubscriptionResult struct {
 	Announce              string
 }
 
-// ParseSubscription auto-detects format: sing-box JSON / xray JSON / base64 / plain text.
+// ParseSubscription auto-detects format: composite JSON / sing-box JSON / xray JSON / base64 / plain text.
 func ParseSubscription(data []byte) ([]ServerConfig, error) {
 	text := string(data)
 	text = strings.TrimSpace(text)
 
-	// 1. JSON: sing-box native or xray/happ format
-	if strings.HasPrefix(text, "[") || strings.HasPrefix(text, "{") {
+	// 1. Composite JSON (connliberty style: multiple {"outbounds":[...]} objects)
+	if strings.HasPrefix(text, "{") {
+		if servers := parseConnlibertyJSON(data); len(servers) > 0 {
+			return servers, nil
+		}
 		// Try sing-box native JSON first (Shape 1, 2, 3)
 		if servers := tryParseSingboxJSON(data); len(servers) > 0 {
 			return servers, nil
 		}
-		// Try xray/happ JSON format
+		// Try xray/happ JSON format (single object or array)
 		var arr []map[string]interface{}
 		if err := json.Unmarshal(data, &arr); err == nil && len(arr) > 0 {
 			if _, ok := arr[0]["outbounds"]; ok {
@@ -72,6 +77,62 @@ func ParseSubscription(data []byte) ([]ServerConfig, error) {
 
 	// 3. Plain text URI list
 	return parsePlainText(text)
+}
+
+// parseConnlibertyJSON parses composite JSON where multiple xray-config objects are concatenated.
+// Each object has {"outbounds":[...]}; we extract the first proxy outbound from each.
+func parseConnlibertyJSON(data []byte) []ServerConfig {
+	var servers []ServerConfig
+	decoder := json.NewDecoder(bytes.NewReader(data))
+
+	for {
+		var obj map[string]interface{}
+		if err := decoder.Decode(&obj); err != nil {
+			if err == io.EOF {
+				break
+			}
+			// Try to skip garbage and continue
+			continue
+		}
+
+		outboundsRaw, ok := obj["outbounds"].([]interface{})
+		if !ok || len(outboundsRaw) == 0 {
+			continue
+		}
+
+		// Extract first proxy outbound from this object
+		for _, o := range outboundsRaw {
+			om, ok := o.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			tag, _ := om["tag"].(string)
+			proto, _ := om["protocol"].(string)
+			if tag == "direct" || tag == "block" || proto == "freedom" || proto == "blackhole" {
+				continue
+			}
+
+			addr, port := extractAddrPort(om)
+			if addr == "" || port == 0 {
+				continue
+			}
+
+			if tag == "" {
+				tag = fmt.Sprintf("proxy-%d", len(servers)+1)
+			}
+
+			servers = append(servers, ServerConfig{
+				Tag:      tag,
+				Name:     tag,
+				Address:  addr,
+				Port:     port,
+				Protocol: proto,
+				Outbound: om,
+			})
+			break // only first proxy per composite object
+		}
+	}
+	return servers
 }
 
 // tryParseSingboxJSON parses sing-box native subscription JSON (Shapes 1,2,3).
@@ -295,8 +356,8 @@ func parseVLESS(uri string) (ServerConfig, error) {
 		}
 		if security == "reality" {
 			tlsSettings["publicKey"] = q.Get("pbk")
-			tlsSettings["shortId"] = q.Get("sid")
-			tlsSettings["spiderX"] = q.Get("spx")
+			tlsSettings["shortId"]  = q.Get("sid")
+			tlsSettings["spiderX"]  = q.Get("spx")
 		}
 		stream["tlsSettings"] = tlsSettings
 		if security == "reality" {
@@ -443,7 +504,7 @@ func parseTrojan(uri string) (ServerConfig, error) {
 			},
 		},
 		"streamSettings": map[string]interface{}{
-			"network":  "tcp",
+			"network": "tcp",
 			"security": "tls",
 			"tlsSettings": map[string]interface{}{
 				"serverName":    sni,
